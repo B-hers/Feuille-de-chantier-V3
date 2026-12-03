@@ -395,7 +395,20 @@ const PM_DATA = {
   "Wajdi Habib":             { tel: "+32 495 28 86 66", email: "wajdi.habib@we-green.be" },
   "Wissam Elhage":           { tel: "+32 471 91 63 13", email: "wissam.elhage@we-green.be" },
   "Yohan Poullain":          { tel: "+33 6 42 96 82 63", email: "yohan.poullain@we-green.be" },
+  // WG Bordeaux SAS
+  "Sébastien Landois":       { tel: "06 08 75 92 14", email: "sebastien.landois@we-green.fr" },
+  "Nicolas Lafon":           { tel: "06 33 98 29 71", email: "nicolas.lafon@we-green.fr" },
 };
+// PM rattachés à une entité : proposés en tête pour cette entité, masqués ailleurs (sauf s'ils sont déjà sélectionnés)
+const PM_ENTITY = { "Sébastien Landois": "wgbdx", "Nicolas Lafon": "wgbdx" };
+// Retrouve la clé PM_DATA d'un nom (insensible aux accents et à la casse, ex: "Sebastien Landois" venant d'Odoo)
+function pmKey(name) {
+  if (!name) return "";
+  if (PM_DATA[name]) return name;
+  var norm = function(x){ return String(x).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim(); };
+  var n = norm(name);
+  return Object.keys(PM_DATA).find(function(k){ return norm(k) === n; }) || "";
+}
 const ORIENTS = ["Nord","Sud","Est","Ouest"];
 
 const SUPA_URL = "https://brodjywccrirlzplovxg.supabase.co";
@@ -717,6 +730,15 @@ function rawRef(fullRef, entityKey) {
     return fullRef.slice(prefix.length);
   }
   return fullRef;
+}
+
+// Ref complète telle que nommée dans Odoo (ex: "WG-BDX-S01065"). Les commandes Odoo portent le préfixe de la société,
+// donc on ne l'enlève jamais pour interroger Odoo ; on l'ajoute s'il manque.
+function odooRef(fullRef, entityKey) {
+  var r = String(fullRef || "").trim();
+  var prefix = (ENTITIES[entityKey] || ENTITIES.wge).prefix;
+  if (prefix && r && !r.toUpperCase().startsWith(prefix.toUpperCase())) return prefix + r;
+  return r;
 }
 
 // ── Multi-feuilles : API Supabase ─────────────────────────────────────────────
@@ -4962,8 +4984,9 @@ function App() {
         setClient(function(p){ return Object.assign({}, p, { nom: r.nom || p.nom, adresse: r.adresse || p.adresse }); });
       }
       if (r.manager) {
-        if (PM_DATA[r.manager]) {
-          setWeGreen(function(p){ return Object.assign({}, p, { manager: r.manager, tel: PM_DATA[r.manager].tel, email: PM_DATA[r.manager].email }); });
+        var pmk0 = pmKey(r.manager);
+        if (pmk0) {
+          setWeGreen(function(p){ return Object.assign({}, p, { manager: pmk0, tel: PM_DATA[pmk0].tel, email: PM_DATA[pmk0].email }); });
         } else {
           setWeGreen(function(p){ return Object.assign({}, p, { manager: r.manager }); });
         }
@@ -5059,11 +5082,11 @@ function App() {
   // Identifiant de la commande Odoo : cache navigateur, sinon recherche discrète à l'ouverture
   useEffect(function(){
     if (!ref) return;
-    var key = "wge_odoo_id_" + ref, cached = null;
+    var key = "wge_odoo_id_v2_" + odooRef(ref, entity), cached = null; // v2 : les ids mis en cache avant v60 pouvaient pointer vers la commande d'une autre société
     try { cached = localStorage.getItem(key); } catch(e) {}
     if (cached) { setOdooOrderId(cached); return; }
     var cancelled = false;
-    fetch(ODOO_FN_URL, { method: "POST", headers: { "apikey": SUPA_KEY, "Authorization": "Bearer " + SUPA_KEY, "Content-Type": "application/json" }, body: JSON.stringify({ ref: rawRef(ref, entity), entity: entity }) })
+    fetch(ODOO_FN_URL, { method: "POST", headers: { "apikey": SUPA_KEY, "Authorization": "Bearer " + SUPA_KEY, "Content-Type": "application/json" }, body: JSON.stringify({ ref: odooRef(ref, entity), entity: entity }) })
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(out){
         var o = out && (out.order || out);
@@ -5079,7 +5102,7 @@ function App() {
       var res = await fetch(ODOO_FN_URL, {
         method: "POST",
         headers: { "apikey": SUPA_KEY, "Authorization": "Bearer " + SUPA_KEY, "Content-Type": "application/json" },
-        body: JSON.stringify({ ref: rawRef(ref, entity), entity: entity })
+        body: JSON.stringify({ ref: odooRef(ref, entity), entity: entity })
       });
       if (!res.ok) {
         var errText = await res.text().catch(function(){ return String(res.status); });
@@ -5092,12 +5115,12 @@ function App() {
       var out = await res.json();
       if (!out || out.ok === false) {
         setOdooMsg(out && out.error === "not_found"
-          ? ("Commande " + rawRef(ref, entity) + " introuvable dans Odoo.")
+          ? ("Commande " + odooRef(ref, entity) + " introuvable dans Odoo.")
           : ("Réponse Odoo invalide" + (out && out.error ? " : " + out.error : "")));
         setOdooLoading(false); return;
       }
       var r = out.order || out;
-      if (r.id) { setOdooOrderId(r.id); try { localStorage.setItem("wge_odoo_id_" + ref, String(r.id)); } catch(e) {} }
+      if (r.id) { setOdooOrderId(r.id); try { localStorage.setItem("wge_odoo_id_v2_" + odooRef(ref, entity), String(r.id)); } catch(e) {} }
 
       // Client + adresse chantier
       if (r.client && (r.client.nom || r.client.adresse || r.client.tel || r.client.email)) {
@@ -5105,7 +5128,8 @@ function App() {
       }
       // Project Manager (mappé via PM_DATA si connu)
       if (r.manager) {
-        if (PM_DATA[r.manager]) setWeGreen(function(p){ return Object.assign({}, p, { manager: r.manager, tel: PM_DATA[r.manager].tel, email: PM_DATA[r.manager].email }); });
+        var pmk = pmKey(r.manager);
+        if (pmk) setWeGreen(function(p){ return Object.assign({}, p, { manager: pmk, tel: PM_DATA[pmk].tel, email: PM_DATA[pmk].email }); });
         else setWeGreen(function(p){ return Object.assign({}, p, { manager: r.manager }); });
       }
       // Produits → 1er site, 1ère installation PV
@@ -5429,7 +5453,7 @@ function App() {
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0, marginTop: 2 }}>
               <div style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.25, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}>{client.nom && client.nom.trim() ? client.nom : "Briefing de chantier"}</div>
               {ref && <span title="Numéro de bon de commande (Odoo)" style={{ fontSize: 12, fontWeight: 700, color: entColor, background: entColor + "14", border: "1px solid " + entColor + "40", borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap" }}>{rawRef(ref, entity)}</span>}
-              {ref && <a href={odooOrderId ? odooOrderUrl(entity, odooOrderId) : (ENTITIES[entity] || ENTITIES.wge).odooUrl} target="_blank" rel="noreferrer" title={odooOrderId ? ("Ouvrir la commande " + rawRef(ref, entity) + " dans Odoo") : "Ouvrir les commandes dans Odoo"} className="odoo" style={{ fontSize: 12, textDecoration: "none", border: "1px solid #714B6740", background: "#714B670f", borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap" }}>Odoo ↗</a>}
+              {ref && <a href={odooOrderId ? odooOrderUrl(entity, odooOrderId) : (ENTITIES[entity] || ENTITIES.wge).odooUrl} target="_blank" rel="noreferrer" title={odooOrderId ? ("Ouvrir la commande " + odooRef(ref, entity) + " dans Odoo") : "Ouvrir les commandes dans Odoo"} className="odoo" style={{ fontSize: 12, textDecoration: "none", border: "1px solid #714B6740", background: "#714B670f", borderRadius: 999, padding: "2px 10px", whiteSpace: "nowrap" }}>Odoo ↗</a>}
             </div>
           </div>
           <div className="wg-tools" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginLeft: "auto", justifyContent: "flex-end" }}>
@@ -5567,7 +5591,7 @@ function App() {
           <div id="sec-client" className="sec-anchor" style={CARD}>
             <div className="sh" style={Object.assign({}, SH, { flexWrap: "wrap" })}><span>👤</span> Client et chantier
               {ref && (
-                <button onClick={refreshFromOdoo} disabled={odooLoading} title={"Récupère client, adresse, PM et matériel depuis la commande " + rawRef(ref, entity)}
+                <button onClick={refreshFromOdoo} disabled={odooLoading} title={"Récupère client, adresse, PM et matériel depuis la commande " + odooRef(ref, entity)}
                   className="wg-pill" style={{ marginLeft: "auto", fontSize: 12, padding: "6px 12px", opacity: odooLoading ? 0.6 : 1, cursor: odooLoading ? "wait" : "pointer" }}>
                   {odooLoading ? <>⏳ Import <span className="odoo">Odoo</span>…</> : <>🔄 Actualiser depuis <span className="odoo">Odoo</span></>}
                 </button>
@@ -5614,7 +5638,16 @@ function App() {
                     setWeGreen({ manager: name, tel: pm.tel, email: pm.email });
                   }} style={{ width: "auto", minWidth: 200, maxWidth: "100%", borderRadius: 999, paddingLeft: 14 }}>
                     <option value="">Sélectionner…</option>
-                    {Object.keys(PM_DATA).map(m => <option key={m} value={m}>{m}</option>)}
+                    {(function(){
+                      var all = Object.keys(PM_DATA);
+                      var own = all.filter(function(m){ return PM_ENTITY[m] && PM_ENTITY[m] === entity; });
+                      var rest = all.filter(function(m){ return !PM_ENTITY[m] || m === weGreen.manager; }).filter(function(m){ return own.indexOf(m) < 0; });
+                      if (!own.length) return rest.map(function(m){ return <option key={m} value={m}>{m}</option>; });
+                      return [
+                        <optgroup key="own" label={(ENTITIES[entity] || ENTITIES.wge).label}>{own.map(function(m){ return <option key={m} value={m}>{m}</option>; })}</optgroup>,
+                        <optgroup key="rest" label="Autres PM">{rest.map(function(m){ return <option key={m} value={m}>{m}</option>; })}</optgroup>
+                      ];
+                    })()}
                     <option value="Autre">Autre</option>
                   </select>
                   {(weGreen.manager === "Autre" || (weGreen.manager && !PM_DATA[weGreen.manager] && weGreen.manager !== "Autre")) && (
