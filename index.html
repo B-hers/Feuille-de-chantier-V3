@@ -1039,6 +1039,7 @@ function diffData(oldD, newD) {
     if (ot.amperageDisj !== nt.amperageDisj) changes.push(pfx + "Disjoncteur modifié");
     if (ot.branchementOnduleur !== nt.branchementOnduleur) changes.push(pfx + "Branchement onduleur modifié");
     if (JSON.stringify(oi.strings) !== JSON.stringify(inst.strings)) changes.push(pfx + "Strings modifiés");
+    if (JSON.stringify(ot.backup || null) !== JSON.stringify(nt.backup || null) && (ot.backup || (nt.backup && (nt.backup.inclus || nt.backup.systeme)))) changes.push(pfx + "Système de back-up modifié");
   });
   return changes;
 }
@@ -2576,6 +2577,7 @@ function PreviewDoc({ data }) {
                     {t.compteurVert === "OUI" && <tr><th>Compteur vert</th><td>OUI</td></tr>}
                     {t.greenbox === "OUI" && <tr><th>Greenbox</th><td>OUI</td></tr>}
                     {t.optimiseur && t.optimiseur.inclus === "OUI" && <tr><th>Optimiseurs</th><td>{[t.optimiseur.qty && (t.optimiseur.qty + " pc"), t.optimiseur.modele].filter(Boolean).join(" · ") || "OUI"}</td></tr>}
+                    {t.backup && t.backup.inclus === "OUI" && <tr><th>Système de back-up</th><td>{t.backup.systeme || "OUI"}</td></tr>}
                   </tbody></table>
                   {strs && strs.length > 0 && (
                     <div style={{ marginTop: 10 }}>
@@ -2696,6 +2698,7 @@ function makeEmptyInst() {
       borne: { inclus: null, qty: "1", type: "" },
       ems: { inclus: null, modele: "" },
       optimiseur: { inclus: null, qty: "", modele: "" },
+      backup: { inclus: null, systeme: "" },
       compteurVert: null,
       greenbox: null,
       accessoires: "",
@@ -2734,6 +2737,7 @@ function makeEmptyPVInst() {
       borne: { inclus: null, qty: "1", type: "" },
       ems: { inclus: null, modele: "" },
       optimiseur: { inclus: null, qty: "", modele: "" },
+      backup: { inclus: null, systeme: "" },
       compteurVert: null, greenbox: null, accessoires: "",
     },
     strings: [{ onduleur: "1", count: "", orient: "Sud", orientLibre: "", name: "", tension: "", optim: null, optimCount: "", mppt: "" }],
@@ -2764,6 +2768,7 @@ function InstallationBlock(props) {
 
   function setT(path, val) { onSetT(instIdx, path, val); }
   function setTech(updater) { onSetTech(instIdx, updater); }
+  function setBackup(patch) { setTech(function(tt){ var cur = tt.backup || { inclus: null, systeme: "" }; return Object.assign({}, tt, { backup: Object.assign({}, cur, patch) }); }); }
   function setOptim(patch) { setTech(function(tt){ var cur = tt.optimiseur || { inclus: null, qty: "", modele: "" }; return Object.assign({}, tt, { optimiseur: Object.assign({}, cur, patch) }); }); }
 
   return (
@@ -2946,16 +2951,27 @@ function InstallationBlock(props) {
             </div>
           </div>
 
-          <div>
-            <div style={{ fontSize: 12, color: MUTED, fontWeight: 500, marginBottom: 7 }}>Optimiseurs</div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <Toggle value={(tech.optimiseur || {}).inclus || null} onChange={function(v){ setOptim({ inclus: v }); }} />
-              {(tech.optimiseur || {}).inclus === "OUI" && (
-                <React.Fragment>
-                  <input type="number" min="1" value={(tech.optimiseur || {}).qty || ""} onChange={function(e){ setOptim({ qty: e.target.value }); }} placeholder="Nb" style={{ width: 70, fontSize: 13, padding: "5px 8px", borderRadius: 6, border: "1px solid " + BORDER }} />
-                  <input value={(tech.optimiseur || {}).modele || ""} onChange={function(e){ setOptim({ modele: e.target.value }); }} placeholder="Modèle (ex: Tigo TS4-A-O)" style={{ flex: 1, minWidth: 150, fontSize: 13, padding: "5px 8px", borderRadius: 6, border: "1px solid " + BORDER }} />
-                </React.Fragment>
-              )}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
+            <div>
+              <div style={{ fontSize: 12, color: MUTED, fontWeight: 500, marginBottom: 7 }}>Optimiseurs</div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <Toggle value={(tech.optimiseur || {}).inclus || null} onChange={function(v){ setOptim({ inclus: v }); }} />
+                {(tech.optimiseur || {}).inclus === "OUI" && (
+                  <React.Fragment>
+                    <input type="number" min="1" value={(tech.optimiseur || {}).qty || ""} onChange={function(e){ setOptim({ qty: e.target.value }); }} placeholder="Nb" style={{ width: 70, fontSize: 13, padding: "5px 8px", borderRadius: 6, border: "1px solid " + BORDER }} />
+                    <input value={(tech.optimiseur || {}).modele || ""} onChange={function(e){ setOptim({ modele: e.target.value }); }} placeholder="Modèle (ex: Tigo TS4-A-O)" style={{ flex: 1, minWidth: 150, fontSize: 13, padding: "5px 8px", borderRadius: 6, border: "1px solid " + BORDER }} />
+                  </React.Fragment>
+                )}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 12, color: MUTED, fontWeight: 500, marginBottom: 7 }}>Système de back-up</div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <Toggle value={(tech.backup || {}).inclus || null} onChange={function(v){ setBackup({ inclus: v }); }} />
+                {(tech.backup || {}).inclus === "OUI" && (
+                  <input value={(tech.backup || {}).systeme || ""} onChange={function(e){ setBackup({ systeme: e.target.value }); }} placeholder="Système (ex: Deye EPS, Huawei Backup Box)" style={{ flex: 1, minWidth: 150, maxWidth: 320, fontSize: 13, padding: "5px 8px", borderRadius: 6, border: "1px solid " + BORDER }} />
+                )}
+              </div>
             </div>
           </div>
 
