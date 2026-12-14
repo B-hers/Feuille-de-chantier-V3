@@ -2125,6 +2125,36 @@ function AnnotationModal({ imageUrl, initialTextObjects, onSave, onClose }) {
   );
 }
 
+// ── Photos HEIC (iPhone) ────────────────────────────────────────────────
+// Safari lit le HEIC nativement. Chrome, Edge et Firefox non : on charge alors un convertisseur
+// (heic-to, chargé uniquement à la première photo HEIC) et on convertit en JPEG avant la compression habituelle.
+const HEIC_LIB_URL = "https://cdn.jsdelivr.net/npm/heic-to@1.6.7/dist/iife/heic-to.js";
+var _heicLibP = null;
+function isHeicFile(f) { return !!f && (/image\/hei[cf]/i.test(f.type || "") || /\.hei[cf]$/i.test(f.name || "")); }
+function loadHeicLib() {
+  if (window.HeicTo) return Promise.resolve(window.HeicTo);
+  if (!_heicLibP) _heicLibP = new Promise(function(res, rej) {
+    var sc = document.createElement("script"); sc.src = HEIC_LIB_URL; sc.async = true;
+    sc.onload = function() { if (window.HeicTo) res(window.HeicTo); else { _heicLibP = null; rej(new Error("Convertisseur HEIC indisponible")); } };
+    sc.onerror = function() { _heicLibP = null; rej(new Error("Convertisseur HEIC indisponible")); };
+    document.head.appendChild(sc);
+  });
+  return _heicLibP;
+}
+function canDecodeImage(blob) { return new Promise(function(res) {
+  var u = URL.createObjectURL(blob), im = new Image();
+  im.onload = function() { URL.revokeObjectURL(u); res(im.naturalWidth > 0); };
+  im.onerror = function() { URL.revokeObjectURL(u); res(false); };
+  im.src = u;
+}); }
+// Renvoie un Blob lisible par le navigateur (le fichier lui-même si déjà lisible, sinon un JPEG converti)
+async function heicToReadable(file) {
+  if (await canDecodeImage(file)) return file;
+  var HeicTo = await loadHeicLib();
+  return await HeicTo({ blob: file, type: "image/jpeg", quality: 0.92 });
+}
+function heicJpgName(name) { return String(name || "photo").replace(/\.hei[cf]$/i, "") + ".jpg"; }
+
 var _crossDrag = null; // cross-zone native drag tracker
 function PhotoZone({ catKey, label, items, onAdd, onDelete, onUpdate, onReorder, onReceiveCross, onMoveTo, allSections, hasNote, note, onNoteChange, hiRes }) {
   const [drag, setDrag] = React.useState(false);
@@ -2132,6 +2162,8 @@ function PhotoZone({ catKey, label, items, onAdd, onDelete, onUpdate, onReorder,
   const [overIdx, setOverIdx] = React.useState(null);
   const [crossOver, setCrossOver] = React.useState(false);
   const [annotating, setAnnotating] = React.useState(null);
+  const [heicBusy, setHeicBusy] = React.useState(null); // texte de progression de la conversion HEIC
+  const [heicErr, setHeicErr] = React.useState(null);
   const [previewIdx, setPreviewIdx] = React.useState(null);
   const [previewZoomed, setPreviewZoomed] = React.useState(false);
   const [touchDragIdx, setTouchDragIdx] = React.useState(null);
@@ -2161,14 +2193,29 @@ function PhotoZone({ catKey, label, items, onAdd, onDelete, onUpdate, onReorder,
   }); };
 
   const handleFiles = async function(files) {
-    const arr = Array.from(files).filter(function(f) { return f.type.startsWith("image/") || f.type === "application/pdf"; });
-    const result = [];
+    // isHeicFile : sous Windows, un .heic arrive souvent sans type MIME, il faut le reconnaître par son extension
+    const arr = Array.from(files).filter(function(f) { return f.type.startsWith("image/") || f.type === "application/pdf" || isHeicFile(f); });
+    const nHeic = arr.filter(isHeicFile).length;
+    const result = [], failed = [];
+    let kHeic = 0;
+    setHeicErr(null);
     for (let i=0; i<arr.length; i++) {
       const f = arr[i];
+      if (isHeicFile(f)) {
+        kHeic++;
+        setHeicBusy("Conversion HEIC" + (nHeic > 1 ? " " + kHeic + "/" + nHeic : "") + "…");
+        let url = null;
+        try { const readable = await heicToReadable(f); url = await compressImg(readable, hiRes); } catch (e) { url = null; }
+        if (url) result.push({ name: heicJpgName(f.name), url, type: "image/jpeg" });
+        else failed.push(f.name);
+        continue;
+      }
       const url = f.type.startsWith("image/") ? await compressImg(f, hiRes) : null;
       result.push({ name: f.name, url, type: f.type });
     }
-    onAdd(result);
+    setHeicBusy(null);
+    if (failed.length) setHeicErr(failed.join(", ") + " : conversion HEIC impossible. Exportez en JPG.");
+    if (result.length) onAdd(result);
   };
 
   const handlePaste = async function(e) {
@@ -2256,6 +2303,11 @@ function PhotoZone({ catKey, label, items, onAdd, onDelete, onUpdate, onReorder,
       <div ref={zoneRef} tabIndex={0} onPaste={handlePaste}
         onDragOver={zoneOver} onDragLeave={zoneLeave} onDrop={zoneDrop}
         style={{ border: borderStyle, background: bgStyle, borderRadius:8, padding:8, minHeight:60, outline:"none", transition:"border-color 0.12s, background 0.12s" }}>
+        {heicBusy && <div role="status" style={{ fontSize:12, color:GREEN, fontWeight:600, padding:"4px 6px 8px" }}>⏳ {heicBusy}</div>}
+        {heicErr && <div role="alert" style={{ display:"flex", alignItems:"flex-start", gap:8, fontSize:12, color:"#b42a2a", background:"#fbeaea", borderRadius:6, padding:"6px 8px", marginBottom:8 }}>
+          <span style={{ flex:1 }}>{heicErr}</span>
+          <button onClick={function(){ setHeicErr(null); }} aria-label="Fermer" style={{ border:"none", background:"transparent", color:"#b42a2a", cursor:"pointer", fontSize:13, padding:0, lineHeight:1 }}>✕</button>
+        </div>}
 
         {/* Mobile capture buttons */}
         {isMobile ? (
@@ -5215,6 +5267,11 @@ function App() {
         });
       };
 
+      if (isHeicFile(file)) {
+        setCalepinage({ image: null, loading: true, msg: "Conversion HEIC…" });
+        try { file = await heicToReadable(file); }
+        catch (e) { setCalepinage({ image: null, loading: false, msg: "⚠ Conversion HEIC impossible. Exportez l'image en JPG." }); return; }
+      }
       if (file.type.startsWith("image/")) {
         const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
         applyCalepinage(url, "✓ Image chargée");
